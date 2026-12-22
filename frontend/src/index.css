@@ -1483,6 +1483,11 @@ main {
   min-height: 360px;
 }
 
+.view-only-note {
+  margin-bottom: 0;
+  font-size: 0.85rem;
+}
+
 .public-error-card {
   max-width: 480px;
   margin: 48px auto;

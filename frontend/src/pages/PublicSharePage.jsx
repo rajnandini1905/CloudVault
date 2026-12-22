@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api/client';
+import { api, resolveApiUrl } from '../api/client';
 
 function formatBytes(bytes = 0) {
   if (!bytes || bytes <= 0) return '0 B';
@@ -128,6 +128,13 @@ export function PublicSharePage({ token }) {
               )}
             </div>
 
+            {!canDownload && (
+              <div className="alert info view-only-note">
+                View-only link: the download option is disabled. Content displayed in your browser
+                may still be saved, printed, or screenshotted.
+              </div>
+            )}
+
             {error && <div className="alert error">{error}</div>}
 
             <div className="preview-body public-preview-body">
@@ -151,15 +158,18 @@ export function PublicSharePage({ token }) {
               ) : preview.kind === 'image' ? (
                 <div className="preview-image-wrap">
                   <img
-                    src={preview.url}
+                    src={resolveApiUrl(preview.url)}
                     alt={preview.fileName}
                     className="preview-image"
-                    onContextMenu={!canDownload ? (e) => e.preventDefault() : undefined}
                   />
                 </div>
               ) : preview.kind === 'pdf' ? (
                 <iframe
-                  src={canDownload ? preview.url : `${preview.url}#toolbar=0&navpanes=0`}
+                  src={
+                    canDownload
+                      ? resolveApiUrl(preview.url)
+                      : `${resolveApiUrl(preview.url)}#toolbar=0&navpanes=0`
+                  }
                   title={`Preview of ${preview.fileName}`}
                   className="preview-pdf-frame"
                 />

@@ -1,5 +1,11 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
+export function resolveApiUrl(pathOrUrl) {
+  if (!pathOrUrl) return '';
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  return `${API_BASE}${pathOrUrl}`;
+}
+
 export function getStoredToken() {
   return localStorage.getItem('cloudvault_token');
 }

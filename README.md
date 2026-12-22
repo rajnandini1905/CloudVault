@@ -193,7 +193,8 @@ cloudvault/
 | `PATCH` | `/api/shares/:id` | JWT | Update permission, label, expiry, or revoke a share link |
 | `POST` | `/api/shares/:id/revoke` | JWT | Immediately revoke a share link (`DELETE /api/shares/:id` also supported) |
 | `GET` | `/api/public/shares/:token` | Public | Retrieve public file metadata for an active share link |
-| `GET` | `/api/public/shares/:token/preview` | Public | Return safe inline preview for an active share link (`410` if expired/revoked) |
+| `GET` | `/api/public/shares/:token/preview` | Public | Return backend `/content` preview path (image/PDF) or bounded plain text (never exposes B2 URLs; `410` if expired/revoked) |
+| `GET` | `/api/public/shares/:token/content` | Public | Stream image/PDF bytes server-side with `no-store` & `inline` headers (checks expiry, revocation, and type on every request) |
 | `GET` | `/api/public/shares/:token/download` | Public | Return presigned download URL if `permission === 'download'` (`403` for view-only) |
 | `DELETE` | `/api/files/:id` | JWT | Permanently delete object from Backblaze B2, metadata, and linked share records |
 

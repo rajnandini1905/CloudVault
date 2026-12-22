@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { Readable } from 'node:stream';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { ShareLink } from '../models/ShareLink.js';
@@ -294,8 +295,7 @@ export async function getPublicSharePreview(req, res, next) {
       });
     }
 
-    const { client, presignedUrlExpiresIn } = getS3Client();
-    const previewTtl = Math.min(presignedUrlExpiresIn, 300);
+    const { client } = getS3Client();
 
     // Fetch & sanitize plain text server-side so React always renders it safely without HTML execution
     if (previewInfo.kind === 'text') {
@@ -322,20 +322,13 @@ export async function getPublicSharePreview(req, res, next) {
       });
     }
 
-    const command = new GetObjectCommand({
-      Bucket: fileDoc.s3Bucket,
-      Key: fileDoc.s3Key,
-      ResponseContentDisposition: buildSafeDisposition('inline', fileDoc.originalName),
-      ResponseContentType: previewInfo.contentType,
-    });
-
-    const url = await getSignedUrl(client, command, { expiresIn: previewTtl });
-
+    // Never expose direct Backblaze B2 presigned URLs on public share previews.
+    // Images and PDFs stream through our token-authorized /content endpoint so
+    // expiry, revocation, and permissions are enforced on every request.
     return res.status(200).json({
       previewable: true,
       kind: previewInfo.kind,
-      url,
-      expiresIn: previewTtl,
+      url: `/api/public/shares/${encodeURIComponent(req.params.token)}/content`,
       canDownload: share.permission === 'download',
       fileName: fileDoc.originalName,
       mimeType: fileDoc.mimeType,
@@ -343,6 +336,138 @@ export async function getPublicSharePreview(req, res, next) {
     });
   } catch (err) {
     return next(err);
+  }
+}
+
+function getSafeFrameAncestors() {
+  const origins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+    .split(',')
+    .map((entry) => {
+      try {
+        const parsed = new URL(entry.trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore invalid origin entries so malformed env values cannot break CSP
+      }
+      return null;
+    })
+    .filter(Boolean);
+
+  return ["'self'", ...new Set(origins)].join(' ');
+}
+
+export async function streamPublicShareContent(req, res, next) {
+  const abortController = new AbortController();
+  let upstreamBody = null;
+  const destroyUpstream = () => {
+    if (upstreamBody && typeof upstreamBody.destroy === 'function') {
+      upstreamBody.destroy();
+    }
+  };
+  const onDisconnect = () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+      destroyUpstream();
+    }
+  };
+
+  req.once('aborted', onDisconnect);
+  res.once('close', onDisconnect);
+
+  try {
+    const { share, fileDoc } = await resolveActivePublicShare(req.params.token);
+    const previewInfo = classifyPreview(fileDoc.originalName, fileDoc.mimeType);
+
+    if (!previewInfo.previewable || (previewInfo.kind !== 'image' && previewInfo.kind !== 'pdf')) {
+      return res.status(415).json({
+        error: 'Inline preview streaming is not supported for this file type.',
+        code: 'UNSUPPORTED_PREVIEW_TYPE',
+      });
+    }
+
+    if (abortController.signal.aborted) {
+      return;
+    }
+
+    const { client } = getS3Client();
+    const response = await client.send(
+      new GetObjectCommand({
+        Bucket: fileDoc.s3Bucket,
+        Key: fileDoc.s3Key,
+      }),
+      { abortSignal: abortController.signal }
+    );
+    upstreamBody = response.Body;
+
+    // Normalize Web ReadableStream (if ever returned) to a Node stream so files are never buffered in RAM
+    const readable =
+      upstreamBody && typeof upstreamBody.pipe === 'function'
+        ? upstreamBody
+        : upstreamBody && typeof upstreamBody.getReader === 'function'
+          ? Readable.fromWeb(upstreamBody)
+          : null;
+
+    if (!readable) {
+      destroyUpstream();
+      return res.status(502).json({
+        error: 'Unable to stream preview content from storage.',
+        code: 'STORAGE_STREAM_ERROR',
+      });
+    }
+
+    upstreamBody = readable;
+
+    if (abortController.signal.aborted) {
+      destroyUpstream();
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', previewInfo.contentType);
+    res.setHeader('Content-Disposition', buildSafeDisposition('inline', fileDoc.originalName));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('Content-Security-Policy', `frame-ancestors ${getSafeFrameAncestors()}`);
+    res.removeHeader('X-Frame-Options');
+    if (response.ContentLength !== undefined) {
+      res.setHeader('Content-Length', String(response.ContentLength));
+    }
+
+    // Informational only; permission is strictly enforced server-side on /download
+    res.setHeader('X-CloudVault-Permission', share.permission);
+
+    readable.once('error', (streamErr) => {
+      if (abortController.signal.aborted) {
+        return;
+      }
+      if (!res.headersSent) {
+        next(streamErr);
+      } else {
+        res.destroy(streamErr);
+      }
+    });
+
+    readable.pipe(res);
+  } catch (err) {
+    destroyUpstream();
+    if (abortController.signal.aborted || err.name === 'AbortError') {
+      return;
+    }
+    if (res.headersSent) {
+      res.destroy(err);
+      return;
+    }
+    return next(err);
+  } finally {
+    res.once('finish', () => {
+      req.off('aborted', onDisconnect);
+      res.off('close', onDisconnect);
+    });
   }
 }
 
