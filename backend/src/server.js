@@ -40,8 +40,8 @@ async function start() {
     console.log(`${providerName} configured (credential source: ${storageStatus.credentialSource}).`);
   }
 
-  app.listen(PORT, () => {
-    console.log(`CloudVault API listening on http://localhost:${PORT}`);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`CloudVault API listening on port ${PORT}`);
   });
 }
 
