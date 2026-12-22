@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { id: 'drive', label: 'My Drive', icon: '⌂' },
   { id: 'recent', label: 'Recent', icon: '◷' },
   { id: 'starred', label: 'Starred', icon: '★' },
+  { id: 'shares', label: 'Shared Links', icon: '↗' },
   { id: 'trash', label: 'Trash', icon: '⌫' },
 ];
 

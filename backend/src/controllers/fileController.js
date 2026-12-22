@@ -10,6 +10,7 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { File } from '../models/File.js';
 import { Folder } from '../models/Folder.js';
+import { ShareLink } from '../models/ShareLink.js';
 import {
   getS3Client,
   getStorageLimits,
@@ -19,6 +20,11 @@ import {
   getDescendantFolderIds,
   isValidObjectId,
 } from './folderController.js';
+import {
+  classifyPreview,
+  MAX_TEXT_PREVIEW_BYTES,
+  streamBodyToStringLimited,
+} from '../utils/preview.js';
 
 function sanitizeOriginalName(rawName) {
   const base = path.basename(String(rawName || 'file')).replace(/[\r\n\0"]/g, '').trim();
@@ -629,10 +635,14 @@ export async function bulkAction(req, res, next) {
 
     if (filesToDelete.length) {
       const { client } = getS3Client();
+      const deletedIds = filesToDelete.map((f) => f._id);
       for (const f of filesToDelete) {
         await deleteObjectSafe(client, f.s3Bucket, f.s3Key);
       }
-      await File.deleteMany({ owner: req.user._id, _id: { $in: filesToDelete.map((f) => f._id) } });
+      await Promise.all([
+        File.deleteMany({ owner: req.user._id, _id: { $in: deletedIds } }),
+        ShareLink.deleteMany({ owner: req.user._id, fileId: { $in: deletedIds } }),
+      ]);
     }
 
     let deletedFolders = 0;
@@ -875,6 +885,86 @@ export async function uploadFile(req, res, next) {
   }
 }
 
+export async function getPreviewUrl(req, res, next) {
+  try {
+    const fileDoc = await File.findOneAndUpdate(
+      {
+        _id: req.params.id,
+        owner: req.user._id,
+        ...READY_STATUS_FILTER,
+      },
+      { $set: { lastAccessedAt: new Date() } },
+      { new: true }
+    );
+
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'File not found.' });
+    }
+
+    const previewInfo = classifyPreview(fileDoc.originalName, fileDoc.mimeType);
+    if (!previewInfo.previewable) {
+      return res.status(200).json({
+        previewable: false,
+        kind: null,
+        fileName: fileDoc.originalName,
+        mimeType: fileDoc.mimeType,
+        size: fileDoc.size,
+      });
+    }
+
+    const { client, presignedUrlExpiresIn } = getS3Client();
+    const previewTtl = Math.min(presignedUrlExpiresIn, 300);
+
+    // Stream plain text through Express (capped at 512 KB) so React renders safely without HTML execution
+    if (previewInfo.kind === 'text') {
+      const response = await client.send(
+        new GetObjectCommand({
+          Bucket: fileDoc.s3Bucket,
+          Key: fileDoc.s3Key,
+          Range: `bytes=0-${MAX_TEXT_PREVIEW_BYTES}`,
+        })
+      );
+      const { text, truncated } = await streamBodyToStringLimited(
+        response.Body,
+        MAX_TEXT_PREVIEW_BYTES
+      );
+      return res.status(200).json({
+        previewable: true,
+        kind: 'text',
+        text,
+        truncated: truncated || fileDoc.size > MAX_TEXT_PREVIEW_BYTES,
+        fileName: fileDoc.originalName,
+        mimeType: fileDoc.mimeType,
+        size: fileDoc.size,
+      });
+    }
+
+    const safeName = fileDoc.originalName.replace(/[\r\n\0"\\]/g, '_');
+    const encodedName = encodeURIComponent(fileDoc.originalName);
+
+    const command = new GetObjectCommand({
+      Bucket: fileDoc.s3Bucket,
+      Key: fileDoc.s3Key,
+      ResponseContentDisposition: `inline; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
+      ResponseContentType: previewInfo.contentType,
+    });
+
+    const url = await getSignedUrl(client, command, { expiresIn: previewTtl });
+
+    return res.status(200).json({
+      previewable: true,
+      kind: previewInfo.kind,
+      url,
+      expiresIn: previewTtl,
+      fileName: fileDoc.originalName,
+      mimeType: fileDoc.mimeType,
+      size: fileDoc.size,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function getDownloadUrl(req, res, next) {
   try {
     const fileDoc = await File.findOneAndUpdate(
@@ -928,7 +1018,10 @@ export async function deleteFile(req, res, next) {
 
     const { client } = getS3Client();
     await deleteObjectSafe(client, fileDoc.s3Bucket, fileDoc.s3Key);
-    await fileDoc.deleteOne();
+    await Promise.all([
+      fileDoc.deleteOne(),
+      ShareLink.deleteMany({ owner: req.user._id, fileId: fileDoc._id }),
+    ]);
 
     return res.status(200).json({
       message: 'File deleted permanently.',

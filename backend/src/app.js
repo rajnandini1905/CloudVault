@@ -7,6 +7,8 @@ import healthRoutes from './routes/healthRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import fileRoutes from './routes/fileRoutes.js';
 import folderRoutes from './routes/folderRoutes.js';
+import shareRoutes from './routes/shareRoutes.js';
+import publicShareRoutes from './routes/publicShareRoutes.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
@@ -55,10 +57,20 @@ app.get('/', (req, res) => {
   });
 });
 
+const publicShareLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many share requests, please try again later.' },
+});
+
 app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/api/folders', folderRoutes);
+app.use('/api/shares', shareRoutes);
+app.use('/api/public/shares', publicShareLimiter, publicShareRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

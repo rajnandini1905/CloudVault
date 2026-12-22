@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { Folder } from '../models/Folder.js';
 import { File } from '../models/File.js';
+import { ShareLink } from '../models/ShareLink.js';
 import { getS3Client } from '../config/s3.js';
 
 export function sanitizeFolderName(rawName) {
@@ -449,9 +450,13 @@ export async function deleteFolderPermanently(req, res, next) {
     // Delete B2 objects before removing MongoDB records so failures don't leave orphaned storage objects
     await deleteStorageObjects(filesToDelete);
 
+    const fileIdsToDelete = filesToDelete.map((f) => f._id);
     const [delFiles, delFolders] = await Promise.all([
       File.deleteMany({ owner: req.user._id, folderId: { $in: allFolderIds } }),
       Folder.deleteMany({ owner: req.user._id, _id: { $in: allFolderIds } }),
+      fileIdsToDelete.length
+        ? ShareLink.deleteMany({ owner: req.user._id, fileId: { $in: fileIdsToDelete } })
+        : Promise.resolve(),
     ]);
 
     return res.status(200).json({

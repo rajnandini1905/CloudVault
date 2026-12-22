@@ -6,6 +6,9 @@ import { Breadcrumbs } from '../components/Breadcrumbs';
 import { FolderModal } from '../components/FolderModal';
 import { MoveModal } from '../components/MoveModal';
 import { BulkActionBar } from '../components/BulkActionBar';
+import { PreviewModal } from '../components/PreviewModal';
+import { ShareModal } from '../components/ShareModal';
+import { SharesPage } from './SharesPage';
 
 const CATEGORIES = [
   { id: 'all', label: 'All files' },
@@ -98,6 +101,8 @@ export function DashboardPage({ health }) {
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(null); // { fileIds, folderIds, label }
   const [deleting, setDeleting] = useState(false);
+  const [previewFile, setPreviewFile] = useState(null);
+  const [shareFile, setShareFile] = useState(null);
 
   const [dragActive, setDragActive] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -124,6 +129,10 @@ export function DashboardPage({ health }) {
   const loadDrive = useCallback(
     async (opts = {}) => {
       const view = opts.view ?? activeView;
+      if (view === 'shares') {
+        setLoading(false);
+        return;
+      }
       const folderId = opts.folderId !== undefined ? opts.folderId : currentFolderId;
       const query = opts.search ?? search;
       const cat = opts.category ?? category;
@@ -586,14 +595,18 @@ export function DashboardPage({ health }) {
           </button>
 
           <Breadcrumbs
-            view={activeView}
-            breadcrumbs={breadcrumbs}
-            search={search}
+            view={activeView === 'shares' ? 'drive' : activeView}
+            breadcrumbs={activeView === 'shares' ? [] : breadcrumbs}
+            search={activeView === 'shares' ? '' : search}
             onNavigateRoot={() => navigateToFolder(null)}
             onNavigateFolder={(id) => navigateToFolder(id)}
           />
         </div>
 
+        {activeView === 'shares' ? (
+          <SharesPage onAuthError={handleAuthError} />
+        ) : (
+        <>
         <section className="stats-grid stats-compact">
           <div className="stat-card">
             <div className="stat-label">Stored files</div>
@@ -985,6 +998,20 @@ export function DashboardPage({ health }) {
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
+                                  onClick={() => setPreviewFile(file)}
+                                >
+                                  Preview
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => setShareFile(file)}
+                                >
+                                  Share
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
                                   onClick={() => openRenameModal(file)}
                                 >
                                   Rename
@@ -1054,6 +1081,8 @@ export function DashboardPage({ health }) {
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
 
       {/* Create / Rename Folder Modal */}
@@ -1192,6 +1221,28 @@ export function DashboardPage({ health }) {
                 <>
                   <button
                     type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const target = selectedFile;
+                      setSelectedFile(null);
+                      setPreviewFile(target);
+                    }}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const target = selectedFile;
+                      setSelectedFile(null);
+                      setShareFile(target);
+                    }}
+                  >
+                    Share
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-primary btn-sm"
                     disabled={busyId === selectedFile.id}
                     onClick={() => handleDownload(selectedFile)}
@@ -1294,6 +1345,25 @@ export function DashboardPage({ health }) {
             </form>
           </div>
         </div>
+      )}
+
+      {/* In-app File Preview Modal */}
+      {previewFile && (
+        <PreviewModal
+          file={previewFile}
+          onClose={() => setPreviewFile(null)}
+          onDownload={handleDownload}
+          onAuthError={handleAuthError}
+        />
+      )}
+
+      {/* Secure Share Link Modal */}
+      {shareFile && (
+        <ShareModal
+          file={shareFile}
+          onClose={() => setShareFile(null)}
+          onAuthError={handleAuthError}
+        />
       )}
     </div>
   );

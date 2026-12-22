@@ -15,7 +15,9 @@ Users can create private accounts, upload files directly to a private Backblaze 
 - **File & Folder Management** — Search by name, filter by category (`Images`, `Documents`, `Media`, `Archives`), sort (`newest`, `recent`, `oldest`, `largest`, `smallest`, `name`), inspect metadata, rename, move (with circular folder move protection), star/unstar, and drag-and-drop uploads directly into the active folder.
 - **Trash, Restore & Permanent Deletion** — Soft-deleting moves files/folders (and nested contents) to Trash without removing Backblaze B2 objects; restoring recovers them (falling back to root if the original parent is missing/trashed); permanent deletion requires explicit confirmation and removes objects from both Backblaze B2 and MongoDB.
 - **Bulk Operations** — Select multiple files/folders to bulk star, unstar, move, trash, restore, or permanently delete (max 50 items per request, per-item ownership validated).
-- **Per-User Access Isolation** — Every file, folder, and bulk query is strictly scoped to `owner: req.user._id`.
+- **In-app File Preview** — Responsive `PreviewModal` supporting JPG/JPEG/PNG/WebP images, PDFs (inline presigned URL), and plain text (server-read, capped at 512 KB, safely rendered without HTML/script execution). Unsupported formats show a Download fallback. Works inside nested folders with strict auth & ownership checks.
+- **Secure Public File Sharing** — Create random unguessable share links (256-bit token stored hashed as `tokenHash` in MongoDB, never plaintext) accessible without a CloudVault account at `/s/:token`. Supports `view`-only vs. `download` permissions, optional expiry dates, immediate revocation, backend enforcement (`403` on view-only download, `410` on expired/revoked), stricter rate limiting (`60 req / 15 min`), and a `Shared Links` management dashboard.
+- **Per-User Access Isolation** — Every file, folder, preview, share-management, and bulk query is strictly scoped to `owner: req.user._id`.
 - **Validation & Quotas** — Enforces MIME allowlist, blocked executable extensions (`.exe`, `.msi`, `.bat`, `.sh`, `.ps1`, `.js`, etc.), max single-file size (`MAX_UPLOAD_SIZE_MB`), per-user storage quota (`USER_STORAGE_QUOTA_MB`, including trashed files that still occupy B2 space), and a global storage cap (`APP_STORAGE_QUOTA_MB`).
 - **Live System Status Bar** — Frontend polls `GET /api/health` to show API, MongoDB, JWT, and Backblaze B2 readiness.
 - **Backblaze B2 Network Resilience** — Configures `@aws-sdk/client-s3` with `forcePathStyle: true`, `requestChecksumCalculation: 'WHEN_REQUIRED'`, `responseChecksumValidation: 'WHEN_REQUIRED'`, and an IPv4 keep-alive `NodeHttpHandler` (preventing Node 22 IPv6 blackhole timeouts on dual-stack networks).
@@ -73,7 +75,8 @@ cloudvault/
 │       ├── controllers/
 │       │   ├── authController.js
 │       │   ├── fileController.js
-│       │   └── folderController.js
+│       │   ├── folderController.js
+│       │   └── shareController.js
 │       ├── middleware/
 │       │   ├── auth.js            # JWT verification & DB readiness guard
 │       │   ├── errorHandler.js    # Clean API, storage & timeout error responses
@@ -81,12 +84,17 @@ cloudvault/
 │       ├── models/
 │       │   ├── File.js            # File metadata schema (folder, star, trash, status)
 │       │   ├── Folder.js          # Nested folder schema with active sibling uniqueness
+│       │   ├── ShareLink.js       # Hashed public share link tokens, expiry, permission
 │       │   └── User.js            # User schema with bcrypt password hashing
-│       └── routes/
-│           ├── authRoutes.js
-│           ├── fileRoutes.js
-│           ├── folderRoutes.js
-│           └── healthRoutes.js
+│       ├── routes/
+│       │   ├── authRoutes.js
+│       │   ├── fileRoutes.js
+│       │   ├── folderRoutes.js
+│       │   ├── healthRoutes.js
+│       │   ├── publicShareRoutes.js
+│       │   └── shareRoutes.js
+│       └── utils/
+│           └── preview.js         # Safe preview MIME allowlist & bounded text reader
 └── frontend/
     ├── .env.example
     ├── index.html
@@ -107,11 +115,15 @@ cloudvault/
         │   ├── FolderModal.jsx
         │   ├── MoveModal.jsx
         │   ├── Navbar.jsx
+        │   ├── PreviewModal.jsx
+        │   ├── ShareModal.jsx
         │   ├── Sidebar.jsx
         │   └── StatusBar.jsx
         └── pages/
             ├── AuthPage.jsx
-            └── DashboardPage.jsx
+            ├── DashboardPage.jsx
+            ├── PublicSharePage.jsx
+            └── SharesPage.jsx
 ```
 
 ---
@@ -174,8 +186,16 @@ cloudvault/
 | `PATCH` | `/api/files/:id` | JWT | Rename, move (`folderId`), or star/unstar (`isStarred`) an owned file |
 | `POST` | `/api/files/:id/trash` | JWT | Move file to Trash (preserves B2 object) |
 | `POST` | `/api/files/:id/restore` | JWT | Restore file from Trash |
+| `GET` | `/api/files/:id/preview` | JWT | Return safe inline preview URL (image/PDF) or bounded plain text (never HTML/SVG/JS) |
 | `GET` | `/api/files/:id/download` | JWT | Return short-lived presigned `GET` attachment URL (updates `lastAccessedAt`) |
-| `DELETE` | `/api/files/:id` | JWT | Permanently delete object from Backblaze B2 and metadata from MongoDB |
+| `POST` | `/api/files/:id/shares` | JWT | Create a public share link (`permission: view|download`, optional `expiresAt`) |
+| `GET` | `/api/shares` | JWT | List owner's active, expired, and revoked share links (`?fileId=` optional) |
+| `PATCH` | `/api/shares/:id` | JWT | Update permission, label, expiry, or revoke a share link |
+| `POST` | `/api/shares/:id/revoke` | JWT | Immediately revoke a share link (`DELETE /api/shares/:id` also supported) |
+| `GET` | `/api/public/shares/:token` | Public | Retrieve public file metadata for an active share link |
+| `GET` | `/api/public/shares/:token/preview` | Public | Return safe inline preview for an active share link (`410` if expired/revoked) |
+| `GET` | `/api/public/shares/:token/download` | Public | Return presigned download URL if `permission === 'download'` (`403` for view-only) |
+| `DELETE` | `/api/files/:id` | JWT | Permanently delete object from Backblaze B2, metadata, and linked share records |
 
 ---
 
@@ -302,7 +322,8 @@ All synthetic test records were removed from MongoDB and Backblaze B2 after test
 ## Current Limitations
 
 - **Local development setup only:** Production deployment and HTTPS reverse-proxy setup are not configured/deployed yet.
-- **Not yet implemented (planned next phases):** In-app file preview (PDF/images/text), SHA-256 integrity verification, file versioning, ShareGuard public/password-protected sharing links, AutoVault expiration rules, activity timeline, and duplicate-file optimizer.
+- **View-only browser reality:** View-only share links hide download buttons and return `403` on the download endpoint, using short-lived `inline` presigned URLs for images/PDFs. However, any bytes rendered inside a visitor's browser can technically be saved or screenshotted.
+- **Intentionally out of scope:** SHA-256 file integrity checksums, file version history, activity timelines, AutoVault expiration sweeps, and duplicate-file optimization are not implemented.
 - **No automatic background cleanup for abandoned `pending` uploads:** Pending reservations older than 30 minutes are excluded from quota calculations, but orphaned `pending` documents/objects from aborted uploads are not automatically swept by a cron job.
 - **Auth tokens stored in `localStorage`:** Simple for local SPA development; production deployments should consider `HttpOnly`, `Secure`, `SameSite` cookies.
 - **Single-file uploads per action:** Bulk/multi-file upload queueing is not implemented yet.

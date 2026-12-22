@@ -193,8 +193,64 @@ export const api = {
     });
   },
   getDownloadUrl: (fileId) => request(`/api/files/${fileId}/download`),
+  getPreview: (fileId) => request(`/api/files/${fileId}/preview`),
   deleteFile: (fileId) =>
     request(`/api/files/${fileId}`, {
       method: 'DELETE',
     }),
+
+  // Secure File Sharing (owner)
+  createShareLink: (fileId, payload) =>
+    request(`/api/files/${fileId}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listShares: (fileId = null) => {
+    const qs = fileId ? `?fileId=${encodeURIComponent(fileId)}` : '';
+    return request(`/api/shares${qs}`);
+  },
+  updateShare: (shareId, payload) =>
+    request(`/api/shares/${shareId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  revokeShare: (shareId) =>
+    request(`/api/shares/${shareId}/revoke`, {
+      method: 'POST',
+    }),
+
+  // Public unauthenticated share endpoints (never send JWT)
+  getPublicShare: async (token) => {
+    const res = await fetch(`${API_BASE}/api/public/shares/${encodeURIComponent(token)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Share link unavailable (${res.status})`);
+      err.status = res.status;
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  },
+  getPublicSharePreview: async (token) => {
+    const res = await fetch(`${API_BASE}/api/public/shares/${encodeURIComponent(token)}/preview`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Unable to preview shared file (${res.status})`);
+      err.status = res.status;
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  },
+  getPublicShareDownload: async (token) => {
+    const res = await fetch(`${API_BASE}/api/public/shares/${encodeURIComponent(token)}/download`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Download unavailable (${res.status})`);
+      err.status = res.status;
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  },
 };
