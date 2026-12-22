@@ -9,11 +9,14 @@ Users can create private accounts, upload files directly to a private Backblaze 
 ## Features
 
 - **JWT Authentication** — Register, sign in, session restore (`/api/auth/me`), and bcrypt password hashing.
-- **Private Direct Uploads (3-Step Presigned Flow)** — Validates file type, size, and storage quota on the backend, issues a short-lived presigned `PUT` URL to Backblaze B2, and verifies the stored object with `HeadObject` before marking the record `ready`.
+- **Google Drive-Style Navigation (Phase 1)** — Responsive collapsible sidebar (`My Drive`, `Recent`, `Starred`, `Trash`), nested folders, breadcrumb navigation, and folder creation/rename.
+- **Private Direct Uploads (3-Step Presigned Flow)** — Validates file type, size, destination folder, and storage quota on the backend, issues a short-lived presigned `PUT` URL to Backblaze B2, and verifies the stored object with `HeadObject` before marking the record `ready`.
 - **Private Presigned Downloads** — Generates short-lived presigned `GET` URLs with `Content-Disposition: attachment` headers so bucket contents are never public.
-- **File Management** — Search by name, filter by category (`Images`, `Documents`, `Media`, `Archives`), sort (`newest`, `oldest`, `largest`, `smallest`, `name`), inspect detailed metadata, rename files, and delete objects from both MongoDB and Backblaze B2.
-- **Per-User Access Isolation** — Every metadata, rename, confirm, download, and delete query is strictly scoped to `owner: req.user._id`.
-- **Validation & Quotas** — Enforces MIME allowlist, blocked executable extensions (`.exe`, `.msi`, `.bat`, `.sh`, `.ps1`, `.js`, etc.), max single-file size (`MAX_UPLOAD_SIZE_MB`), per-user storage quota (`USER_STORAGE_QUOTA_MB`), and a global storage cap (`APP_STORAGE_QUOTA_MB`).
+- **File & Folder Management** — Search by name, filter by category (`Images`, `Documents`, `Media`, `Archives`), sort (`newest`, `recent`, `oldest`, `largest`, `smallest`, `name`), inspect metadata, rename, move (with circular folder move protection), star/unstar, and drag-and-drop uploads directly into the active folder.
+- **Trash, Restore & Permanent Deletion** — Soft-deleting moves files/folders (and nested contents) to Trash without removing Backblaze B2 objects; restoring recovers them (falling back to root if the original parent is missing/trashed); permanent deletion requires explicit confirmation and removes objects from both Backblaze B2 and MongoDB.
+- **Bulk Operations** — Select multiple files/folders to bulk star, unstar, move, trash, restore, or permanently delete (max 50 items per request, per-item ownership validated).
+- **Per-User Access Isolation** — Every file, folder, and bulk query is strictly scoped to `owner: req.user._id`.
+- **Validation & Quotas** — Enforces MIME allowlist, blocked executable extensions (`.exe`, `.msi`, `.bat`, `.sh`, `.ps1`, `.js`, etc.), max single-file size (`MAX_UPLOAD_SIZE_MB`), per-user storage quota (`USER_STORAGE_QUOTA_MB`, including trashed files that still occupy B2 space), and a global storage cap (`APP_STORAGE_QUOTA_MB`).
 - **Live System Status Bar** — Frontend polls `GET /api/health` to show API, MongoDB, JWT, and Backblaze B2 readiness.
 - **Backblaze B2 Network Resilience** — Configures `@aws-sdk/client-s3` with `forcePathStyle: true`, `requestChecksumCalculation: 'WHEN_REQUIRED'`, `responseChecksumValidation: 'WHEN_REQUIRED'`, and an IPv4 keep-alive `NodeHttpHandler` (preventing Node 22 IPv6 blackhole timeouts on dual-stack networks).
 - **Security Hardening** — `helmet`, restricted CORS (`CLIENT_ORIGIN`), `express-rate-limit` on `/api`, JSON body size cap (`1mb`), safe filename sanitization, and clean `504 STORAGE_TIMEOUT` error mapping.
@@ -69,17 +72,20 @@ cloudvault/
 │       │   └── s3.js              # Backblaze B2 (+ optional S3) client, validation & limits
 │       ├── controllers/
 │       │   ├── authController.js
-│       │   └── fileController.js
+│       │   ├── fileController.js
+│       │   └── folderController.js
 │       ├── middleware/
 │       │   ├── auth.js            # JWT verification & DB readiness guard
 │       │   ├── errorHandler.js    # Clean API, storage & timeout error responses
 │       │   └── upload.js          # Multer config for legacy multipart endpoint
 │       ├── models/
-│       │   ├── File.js            # File metadata schema (status: pending | ready)
+│       │   ├── File.js            # File metadata schema (folder, star, trash, status)
+│       │   ├── Folder.js          # Nested folder schema with active sibling uniqueness
 │       │   └── User.js            # User schema with bcrypt password hashing
 │       └── routes/
 │           ├── authRoutes.js
 │           ├── fileRoutes.js
+│           ├── folderRoutes.js
 │           └── healthRoutes.js
 └── frontend/
     ├── .env.example
@@ -96,7 +102,12 @@ cloudvault/
         ├── context/
         │   └── AuthContext.jsx
         ├── components/
+        │   ├── Breadcrumbs.jsx
+        │   ├── BulkActionBar.jsx
+        │   ├── FolderModal.jsx
+        │   ├── MoveModal.jsx
         │   ├── Navbar.jsx
+        │   ├── Sidebar.jsx
         │   └── StatusBar.jsx
         └── pages/
             ├── AuthPage.jsx
@@ -148,14 +159,23 @@ cloudvault/
 | `POST` | `/api/auth/register` | Public | Register a new user and return JWT |
 | `POST` | `/api/auth/login` | Public | Authenticate user and return JWT |
 | `GET` | `/api/auth/me` | JWT | Return authenticated user profile |
-| `GET` | `/api/files` | JWT | List user's `ready` files (`?search=`, `?category=`, `?sort=`) + quota usage |
-| `POST` | `/api/files/init` | JWT | Validate upload and return presigned `PUT` URL |
+| `GET` | `/api/folders` | JWT | List folders (`?view=drive|starred|trash`, `?parentId=`, `?all=true`) + breadcrumbs |
+| `POST` | `/api/folders` | JWT | Create a folder or nested folder (prevents case-insensitive duplicate siblings) |
+| `PATCH` | `/api/folders/:id` | JWT | Rename, move (prevents circular moves), or star/unstar a folder |
+| `POST` | `/api/folders/:id/trash` | JWT | Move folder and nested contents to Trash (preserves B2 objects) |
+| `POST` | `/api/folders/:id/restore` | JWT | Restore folder and nested contents from Trash |
+| `DELETE` | `/api/folders/:id` | JWT | Permanently delete folder, nested records, and all contained B2 objects |
+| `GET` | `/api/files` | JWT | List user's `ready` files (`?view=drive|recent|starred|trash`, `?folderId=`, `?search=`, `?category=`, `?sort=`) + quota usage |
+| `POST` | `/api/files/bulk` | JWT | Bulk `star`, `unstar`, `move`, `trash`, `restore`, or `delete` (max 50 items) |
+| `POST` | `/api/files/init` | JWT | Validate upload (including optional `folderId`) and return presigned `PUT` URL |
 | `POST` | `/api/files/:id/confirm` | JWT | Verify uploaded object with `HeadObject` and mark `ready` |
 | `POST` | `/api/files/upload` | JWT | Legacy direct multipart upload endpoint (uses same validation/quotas) |
-| `GET` | `/api/files/:id` | JWT | Return metadata for a single owned file |
-| `PATCH` | `/api/files/:id` | JWT | Rename an owned file (rejects blocked extensions) |
-| `GET` | `/api/files/:id/download` | JWT | Return short-lived presigned `GET` attachment URL |
-| `DELETE` | `/api/files/:id` | JWT | Delete object from Backblaze B2 and metadata from MongoDB |
+| `GET` | `/api/files/:id` | JWT | Return metadata for a single owned file (updates `lastAccessedAt`) |
+| `PATCH` | `/api/files/:id` | JWT | Rename, move (`folderId`), or star/unstar (`isStarred`) an owned file |
+| `POST` | `/api/files/:id/trash` | JWT | Move file to Trash (preserves B2 object) |
+| `POST` | `/api/files/:id/restore` | JWT | Restore file from Trash |
+| `GET` | `/api/files/:id/download` | JWT | Return short-lived presigned `GET` attachment URL (updates `lastAccessedAt`) |
+| `DELETE` | `/api/files/:id` | JWT | Permanently delete object from Backblaze B2 and metadata from MongoDB |
 
 ---
 
@@ -282,7 +302,7 @@ All synthetic test records were removed from MongoDB and Backblaze B2 after test
 ## Current Limitations
 
 - **Local development setup only:** Production deployment and HTTPS reverse-proxy setup are not configured/deployed yet.
-- **No folder hierarchy or file sharing:** Files are stored in a flat per-user vault; shared links, folders, and versioning are not implemented.
+- **Not yet implemented (planned next phases):** In-app file preview (PDF/images/text), SHA-256 integrity verification, file versioning, ShareGuard public/password-protected sharing links, AutoVault expiration rules, activity timeline, and duplicate-file optimizer.
 - **No automatic background cleanup for abandoned `pending` uploads:** Pending reservations older than 30 minutes are excluded from quota calculations, but orphaned `pending` documents/objects from aborted uploads are not automatically swept by a cron job.
 - **Auth tokens stored in `localStorage`:** Simple for local SPA development; production deployments should consider `HttpOnly`, `Secure`, `SameSite` cookies.
 - **Single-file uploads per action:** Bulk/multi-file upload queueing is not implemented yet.

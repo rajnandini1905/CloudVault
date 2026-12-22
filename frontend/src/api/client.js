@@ -98,22 +98,83 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   me: () => request('/api/auth/me'),
-  listFiles: ({ search = '', category = 'all', sort = 'newest' } = {}) => {
+
+  // Folders
+  listFolders: ({ view = 'drive', parentId = null, search = '' } = {}) => {
     const params = new URLSearchParams();
+    if (view && view !== 'drive') params.set('view', view);
+    if (parentId && view === 'drive') params.set('parentId', parentId);
+    if (search.trim()) params.set('search', search.trim());
+    const qs = params.toString();
+    return request(`/api/folders${qs ? `?${qs}` : ''}`);
+  },
+  listAllFolders: () => request('/api/folders?all=true'),
+  createFolder: ({ name, parentId = null }) =>
+    request('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify({ name, parentId }),
+    }),
+  updateFolder: (folderId, payload) =>
+    request(`/api/folders/${folderId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  trashFolder: (folderId) =>
+    request(`/api/folders/${folderId}/trash`, {
+      method: 'POST',
+    }),
+  restoreFolder: (folderId) =>
+    request(`/api/folders/${folderId}/restore`, {
+      method: 'POST',
+    }),
+  deleteFolder: (folderId) =>
+    request(`/api/folders/${folderId}`, {
+      method: 'DELETE',
+    }),
+
+  // Files
+  listFiles: ({
+    view = 'drive',
+    folderId = null,
+    search = '',
+    category = 'all',
+    sort = 'newest',
+  } = {}) => {
+    const params = new URLSearchParams();
+    if (view && view !== 'drive') params.set('view', view);
+    if (folderId && view === 'drive') params.set('folderId', folderId);
     if (search.trim()) params.set('search', search.trim());
     if (category && category !== 'all') params.set('category', category);
-    if (sort && sort !== 'newest') params.set('sort', sort);
+    if (sort) params.set('sort', sort);
     const qs = params.toString();
     return request(`/api/files${qs ? `?${qs}` : ''}`);
   },
   getFileMetadata: (fileId) => request(`/api/files/${fileId}`),
+  updateFile: (fileId, payload) =>
+    request(`/api/files/${fileId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   renameFile: (fileId, originalName) =>
     request(`/api/files/${fileId}`, {
       method: 'PATCH',
       body: JSON.stringify({ originalName }),
     }),
+  trashFile: (fileId) =>
+    request(`/api/files/${fileId}/trash`, {
+      method: 'POST',
+    }),
+  restoreFile: (fileId) =>
+    request(`/api/files/${fileId}/restore`, {
+      method: 'POST',
+    }),
+  bulkAction: (payload) =>
+    request('/api/files/bulk', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   // 3-step presigned upload: init (validate & sign) -> direct PUT -> confirm (HEAD verify)
-  uploadFile: async (file, onProgress) => {
+  uploadFile: async (file, onProgress, folderId = null) => {
     const mimeType = file.type || 'application/octet-stream';
     const init = await request('/api/files/init', {
       method: 'POST',
@@ -121,6 +182,7 @@ export const api = {
         fileName: file.name,
         mimeType,
         size: file.size,
+        folderId: folderId || null,
       }),
     });
 

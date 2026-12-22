@@ -2,7 +2,10 @@ import { Router } from 'express';
 import {
   listFiles,
   getFileMetadata,
-  renameFile,
+  updateFile,
+  trashFile,
+  restoreFile,
+  bulkAction,
   initUpload,
   confirmUpload,
   uploadFile,
@@ -18,11 +21,14 @@ const router = Router();
 router.use(protect);
 
 router.get('/', listFiles);
+router.post('/bulk', bulkAction);
 router.post('/init', requireS3Configured, initUpload);
 router.post('/:id/confirm', requireS3Configured, confirmUpload);
 router.post('/upload', requireS3Configured, uploadSingleFile, uploadFile);
 router.get('/:id', getFileMetadata);
-router.patch('/:id', renameFile);
+router.patch('/:id', updateFile);
+router.post('/:id/trash', trashFile);
+router.post('/:id/restore', restoreFile);
 router.get('/:id/download', getDownloadUrl);
 router.delete('/:id', deleteFile);
 
