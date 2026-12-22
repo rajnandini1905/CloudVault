@@ -323,7 +323,7 @@ All synthetic test records were removed from MongoDB and Backblaze B2 after test
 ## Current Limitations
 
 - **Local development setup only:** Production deployment and HTTPS reverse-proxy setup are not configured/deployed yet.
-- **View-only browser reality:** View-only share links hide download buttons and return `403` on the download endpoint, using short-lived `inline` presigned URLs for images/PDFs. However, any bytes rendered inside a visitor's browser can technically be saved or screenshotted.
+- **View-only browser reality:** View-only share links hide the download option and return `403` on the download endpoint. Shared images and PDFs are streamed through the backend `/content` endpoint, which revalidates the share token, expiry, revocation, and preview type on each request without exposing a Backblaze B2 presigned URL. However, content rendered in a visitor's browser can still be saved, printed, or screenshotted.
 - **Intentionally out of scope:** SHA-256 file integrity checksums, file version history, activity timelines, AutoVault expiration sweeps, and duplicate-file optimization are not implemented.
 - **No automatic background cleanup for abandoned `pending` uploads:** Pending reservations older than 30 minutes are excluded from quota calculations, but orphaned `pending` documents/objects from aborted uploads are not automatically swept by a cron job.
 - **Auth tokens stored in `localStorage`:** Simple for local SPA development; production deployments should consider `HttpOnly`, `Secure`, `SameSite` cookies.
