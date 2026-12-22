@@ -5,8 +5,18 @@ import { Navbar } from './components/Navbar';
 import { StatusBar } from './components/StatusBar';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { PublicSharePage } from './pages/PublicSharePage';
 
 export default function App() {
+  const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]{16,128})$/);
+  if (shareMatch) {
+    return <PublicSharePage token={shareMatch[1]} />;
+  }
+
+  return <AuthenticatedApp />;
+}
+
+function AuthenticatedApp() {
   const { user, loading } = useAuth();
   const [health, setHealth] = useState(null);
   const [healthError, setHealthError] = useState('');

@@ -10,6 +10,10 @@ export function getMongoStatus() {
   return states[mongoose.connection.readyState] || 'unknown';
 }
 
+export function isLocalMongoUri(uri = process.env.MONGODB_URI || '') {
+  return /:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(String(uri).trim());
+}
+
 export async function connectDB(uri) {
   if (!uri) {
     throw new Error(
@@ -20,7 +24,7 @@ export async function connectDB(uri) {
   mongoose.set('strictQuery', true);
 
   await mongoose.connect(uri, {
-    serverSelectionTimeoutMS: 5000,
+    serverSelectionTimeoutMS: 10000,
   });
 
   console.log(`MongoDB connected: ${mongoose.connection.host}`);
